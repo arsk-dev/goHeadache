@@ -22,7 +22,7 @@ go build
 You can run goHeadache in two ways:
 
 ```bash
-goHeadache <area_code> [-day <day>]
+goHeadache <area_code | place_name> [-day <day>]
 ```
 
 ### Options
@@ -31,9 +31,46 @@ goHeadache <area_code> [-day <day>]
   - Valid values: `yesterday`, `today`, `tomorrow`, `dayafter`
   - Optional: if omitted, shows all days
 
-### Area Codes
+### Places
 
-Find your area code at: https://geoshape.ex.nii.ac.jp/ka/resource/
+Use either:
+
+- a 5-digit municipality code (市区町村コード), e.g. `13101`. Find yours at: https://geoshape.ex.nii.ac.jp/ka/resource/
+- a municipality name, e.g. `千代田区` or `札幌市中央区`. If several places share the name (e.g. `府中市`), add the prefecture: `東京都府中市`.
+
+The municipality list is downloaded from GSI on first use and cached for 30 days in your user cache directory (`~/Library/Caches/goHeadache/` on macOS).
+
+### Small screens
+
+The layout adapts to the terminal size. At 70×20 or larger you get the full bordered table. Narrower or shorter terminals (e.g. Cardputer Zero, 45×10) get a compact table with one-line headers, emoji and color-coded pressure levels; under 40 columns only emoji are shown. The minimum is 20×5.
+
+On the Cardputer Zero's CLI (the terminal built into its launcher) goHeadache uses 16 colors and plain-text labels instead of emoji, since that terminal has no emoji glyphs and draws other colors wrongly; under 40 columns weather is abbreviated (`Cldy`, `Rain`, …) and levels are shown as `N`/`S`/`C`/`W`. It shows Japanese and Chinese, so place names display normally.
+
+### Pressure Level
+
+The pressure level is a rough estimate of headache risk from falling sea-level pressure. **It is not medical advice, and the thresholds are not a medical standard.**
+
+Pressure rises and falls twice a day by itself; in Tokyo it drops about 2.5 hPa from 09:00 to 15:00 on an average day. So goHeadache takes the fall over the past 6 hours and subtracts the usual change for that place and time of day, averaged over the past year:
+
+| Fall in 6h beyond the usual | Level |
+|---|---|
+| < 2 hPa | Normal |
+| 2 to < 4 hPa | Slight |
+| 4 to < 6 hPa | Caution |
+| ≥ 6 hPa | Warning |
+
+A fall of 5 hPa or more over 24 hours is at least Slight, so that slow falls are not missed. Rising pressure never raises the level.
+
+The year of pressure history is downloaded the first time you look up a place and cached for 30 days next to the municipality list. If it can't be downloaded, the level is shown as `N/A`.
+
+What this is based on:
+
+- **6 hours:** in headache diaries from 4,375 app users in Japan, a pressure decrease 6 hours before was associated with more headaches ([Katsuki et al. 2023](https://pubmed.ncbi.nlm.nih.gov/36853848/)).
+- **5 hPa in a day:** among 28 migraine patients, attacks were more frequent when the next day's pressure was more than 5 hPa lower ([Kimoto et al. 2011](https://pubmed.ncbi.nlm.nih.gov/21921370/)). That study compared daily averages; goHeadache compares hours 24 hours apart.
+- **Subtracting the usual change:** [頭痛ーる](https://zutool.jp/about) also bases its alerts on yearly averages for each part of the day. Its exact formula is not public, so levels will differ.
+- **2, 4 and 6 hPa:** no study gives such thresholds. They were chosen so that higher levels stay rare: over a year in Tokyo, the highest level of the day was Normal on 46% of days, Slight on 38%, Caution on 10% and Warning on 5%. They have not been checked against headache records.
+
+The evidence is mixed: a [2025 systematic review](https://pmc.ncbi.nlm.nih.gov/articles/PMC12617017/) found that some studies link pressure falls to more frequent migraines while others find no link, and sensitivity varies from person to person.
 
 ## Examples
 
@@ -45,25 +82,29 @@ $ goHeadache 13101
 
 # Show only tomorrow's forecast
 $ goHeadache 13101 -day tomorrow
+
+# Same place by name
+$ goHeadache 千代田区
 ```
 
 Sample output:
 ```
-Weather Report for 千代田区
---------------------------------------------
-
-Today:
+東京都千代田区 - Today
 Time    Weather    Temp (°C)    Pressure (hPa)    Pressure Level
-9:00    Sunny      18           1012              0
-12:00   Sunny      22           1010              1
-15:00   Cloudy     21           1008              2
+09:00   Sunny      18.0         1012.0            Normal
+12:00   Fair       22.0         1008.9            Slight
+15:00   Cloudy     21.0         1005.3            Caution
 ...
 ```
 
 ## Data Source Credits
 
 Weather data provided by:
-- https://zutool.jp
+- [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
 
-Area codes sourced from:
+Place lookup:
+- Municipality list: GSI [muni.js](https://maps.gsi.go.jp/js/muni.js)
+- Coordinates: [GSI address search](https://msearch.gsi.go.jp/address-search/AddressSearch)
+
+Area code list:
 - https://geoshape.ex.nii.ac.jp/ka/resource/

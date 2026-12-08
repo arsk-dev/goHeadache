@@ -1,38 +1,15 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
-
-type WeatherData struct {
-	PlaceName     string       `json:"place_name"`
-	PlaceID       string       `json:"place_id"`
-	PrefecturesID string       `json:"prefectures_id"`
-	DateTime      string       `json:"dateTime"`
-	Yesterday     []HourlyData `json:"yesterday"`
-	Today         []HourlyData `json:"today"`
-	Tomorrow      []HourlyData `json:"tomorrow"`
-	DayAfterTom   []HourlyData `json:"dayaftertomorrow"`
-}
-
-type HourlyData struct {
-	Time          string `json:"time"`
-	Weather       string `json:"weather"`
-	Temp          string `json:"temp"`
-	Pressure      string `json:"pressure"`
-	PressureLevel string `json:"pressure_level"`
-}
 
 type model struct {
 	weatherData WeatherData
@@ -73,18 +50,17 @@ var (
 	cellStyle = lipgloss.NewStyle().
 			PaddingLeft(1).
 			PaddingRight(1).
-			Align(lipgloss.Center).
-			Foreground(lipgloss.Color("#1E293B"))
+			Align(lipgloss.Center) // terminal's own text color: readable on dark and light backgrounds
 
 	errorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#991B1B")).
+			Foreground(lipgloss.Color("#EF4444")).
 			Bold(true).
 			Padding(1, 2).
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#EF4444"))
 
 	loadingStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#0369A1")).
+			Foreground(lipgloss.Color("#0EA5E9")).
 			Bold(true).
 			Padding(2).
 			Align(lipgloss.Center)
@@ -98,7 +74,7 @@ var (
 				Bold(true)
 
 	footerStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#475569")).
+			Foreground(lipgloss.Color("#64748B")).
 			Padding(0, 0).
 			MarginTop(1).
 			Border(lipgloss.NormalBorder(), true, false, false, false).
@@ -106,98 +82,60 @@ var (
 			Align(lipgloss.Center)
 )
 
-func parseFloat(s string) float64 {
-	val, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0
-	}
-	return val
-}
-
-func translateWeatherCode(code string) string {
-	switch code {
-	case "100":
-		return "Sunny"
-	case "200":
-		return "Cloudy"
-	case "300":
-		return "Rainy"
-	default:
-		return "Unknown"
-	}
-}
-
 const numCols = 5
 
 func formatHourlyData(entry HourlyData) (string, string, string, string) {
-	temp := entry.Temp
-	if temp == "#" {
-		temp = "N/A"
-	}
-	pressure := entry.Pressure
-	if pressure == "#" {
-		pressure = "N/A"
-	}
-
-	hour := strings.TrimSpace(entry.Time)
-	if len(hour) == 1 {
-		hour = "0" + hour
-	}
-
-	if temp != "N/A" {
-		temp = fmt.Sprintf("%.1f", parseFloat(temp))
-	}
-
-	if pressure != "N/A" {
-		pressure = fmt.Sprintf("%.1f", parseFloat(strings.TrimSpace(pressure)))
-	}
-
-	return hour + ":00", translateWeatherCode(entry.Weather), temp, pressure
+	return fmt.Sprintf("%02d:00", entry.Hour),
+		translateWeatherCode(entry.WeatherCode),
+		formatValue(entry.Temp),
+		formatValue(entry.Pressure)
 }
 
-func createTableHeaders(colW int) string {
-	tableHeader := tableHeaderStyle.Width(colW).Render("Time") +
-		tableHeaderStyle.Width(colW).Render("Weather") +
-		tableHeaderStyle.Width(colW).Render("Temp") +
-		tableHeaderStyle.Width(colW).Render("Pressure") +
-		tableHeaderStyle.Width(colW).Render("Pressure Level")
-
-	tableUnits := tableHeaderStyle.Width(colW).Render("") +
-		tableHeaderStyle.Width(colW).Render("") +
-		tableHeaderStyle.Width(colW).Render("(°C)") +
-		tableHeaderStyle.Width(colW).Render("(hPa)") +
-		tableHeaderStyle.Width(colW).Render("")
-
-	return tableHeader + "\n" + tableUnits
+func formatValue(v *float64) string {
+	if v == nil {
+		return "N/A"
+	}
+	return fmt.Sprintf("%.1f", *v)
 }
 
-func calculateScrollParameters(m model, numHeaders int, numContentLines int) (int, int) {
-	// Lines consumed per header:
-	//   dayHeader with MarginTop(1)+content+MarginBottom(1) = 3 lines
-	//   "\n" separator between dayHeader and tableHeaders    = 1 line
-	//   table header row + table units row                   = 2 lines
-	//   trailing "\n" written to contentBuilder              = 1 line
-	//   Total: 7 lines per header
-	headerLines := numHeaders * 7
-	// Fixed overhead lines (not headers or content):
-	//   appStyle border (top+bottom) + padding (top+bottom)  = 4 lines
-	//   scroll indicator text + blank line                   = 2 lines
-	//   "\n\n" before footer                                 = 2 lines
-	//   footer with Padding(1,0) and 2 content lines         = 4 lines
-	//   Total: 12 lines
-	extraLines := 12
-	visibleHeight := m.height - headerLines - extraLines
-	if visibleHeight < 3 {
-		visibleHeight = 3
-	}
+// wideTableWidth is the width inside appStyle's border (1 cell each side)
+// and padding (1 cell each side), so the table fills the whole screen.
+func (m model) wideTableWidth() int {
+	return max(0, m.width-appStyle.GetHorizontalFrameSize())
+}
 
-	maxScroll := numContentLines - visibleHeight
-	if maxScroll < 0 {
-		maxScroll = 0
-		visibleHeight = numContentLines
+// wideColWidths splits the table width over the columns; the cells left over
+// by the division go to the last columns, so no strip is left unpainted.
+func (m model) wideColWidths() [numCols]int {
+	tw := m.wideTableWidth()
+	var w [numCols]int
+	for i := range w {
+		w[i] = tw / numCols
+		if i >= numCols-tw%numCols {
+			w[i]++
+		}
 	}
+	return w
+}
 
-	return visibleHeight, maxScroll
+// renderCells renders one table line with a cell per column.
+func renderCells(s lipgloss.Style, w [numCols]int, cells ...string) string {
+	var b strings.Builder
+	for i, c := range cells {
+		b.WriteString(s.Width(w[i]).Render(c))
+	}
+	return b.String()
+}
+
+func createTableHeaders(w [numCols]int) string {
+	// "Pressure Level" needs 14 cells plus the 2 cells of cell padding; in
+	// narrower columns it would wrap onto a second line, so shorten it.
+	levelHeader := "Pressure Level"
+	if lipgloss.Width(levelHeader) > w[4]-2 {
+		levelHeader = "Level"
+	}
+	return renderCells(tableHeaderStyle, w, "Time", "Weather", "Temp", "Pressure", levelHeader) + "\n" +
+		renderCells(tableHeaderStyle, w, "", "", "(°C)", "(hPa)", "")
 }
 
 // getDayData returns the day name and data for a given day index.
@@ -216,33 +154,28 @@ func (m model) getDayData(dayIndex int) (string, []HourlyData) {
 	}
 }
 
-// findCurrentRowIndex returns the index of the latest entry whose hour <= current hour.
+// findCurrentRowIndex returns the index of the latest entry whose hour <= the
+// current hour in Japan.
 func findCurrentRowIndex(data []HourlyData) int {
-	now := time.Now().Hour()
+	now := time.Now().In(jst).Hour()
 	best := 0
 	for i, entry := range data {
-		h, err := strconv.Atoi(strings.TrimSpace(entry.Time))
-		if err != nil {
-			continue
-		}
-		if h <= now {
+		if entry.Hour <= now {
 			best = i
 		}
 	}
 	return best
 }
 
-func (m model) extractHeadersAndContent(dayName string, data []HourlyData, highlightRow int) (string, string) {
-	if len(data) == 0 {
-		return "", ""
-	}
+// wideHeader renders the day title and the two-line column header of the
+// wide layout.
+func (m model) wideHeader(dayName string) string {
+	return dayHeaderStyle.Width(m.wideTableWidth()).Render(fmt.Sprintf("%s - %s", m.weatherData.PlaceName, dayName)) +
+		"\n" + createTableHeaders(m.wideColWidths())
+}
 
-	// appStyle has border(1 each side) + padding(2 each side) = 6 chars total horizontal overhead
-	colW := (m.width - 6) / numCols
-	tableWidth := colW * numCols
-	headers := dayHeaderStyle.Width(tableWidth).Render(fmt.Sprintf("%s - %s", m.weatherData.PlaceName, dayName)) +
-		"\n" + createTableHeaders(colW)
-
+func (m model) wideRows(data []HourlyData, highlightRow int) []string {
+	w := m.wideColWidths()
 	rows := make([]string, len(data))
 	for i, entry := range data {
 		hour, weather, temp, pressure := formatHourlyData(entry)
@@ -250,14 +183,86 @@ func (m model) extractHeadersAndContent(dayName string, data []HourlyData, highl
 		if i == highlightRow {
 			s = currentCellStyle
 		}
-		rows[i] = s.Width(colW).Render(hour) +
-			s.Width(colW).Render(weather) +
-			s.Width(colW).Render(temp) +
-			s.Width(colW).Render(pressure) +
-			s.Width(colW).Render(entry.PressureLevel)
+		rows[i] = renderCells(s, w, hour, weather, temp, pressure, entry.PressureLevel)
+	}
+	return rows
+}
+
+func (m model) wideFooter() string {
+	var footerText string
+	if m.dayFilter == "" {
+		footerText = "←/→: Change day ↑/↓/Mouse wheel: Scroll \n PgUp/PgDn: Scroll faster  Home/End: Top/bottom  q: Quit"
+	} else {
+		footerText = "↑/↓/Mouse wheel: Scroll PgUp/PgDn: Scroll faster \n Home/End: Top/bottom  q: Quit"
+	}
+	return footerStyle.Width(m.wideTableWidth()).Render(footerText)
+}
+
+// wideChromeHeight is the number of lines the wide layout spends on
+// everything but the table rows, measured from the rendered parts so it stays
+// right when the place name or the footer wraps.
+func (m model) wideChromeHeight() int {
+	dayName, _ := m.getDayData(m.currentDay)
+	return appStyle.GetVerticalFrameSize() +
+		1 + // scroll indicator line (always reserved); the day header margin is the blank below it
+		lipgloss.Height(m.wideHeader(dayName)) +
+		lipgloss.Height(m.wideFooter())
+}
+
+func (m model) wideView(dayName string, data []HourlyData, highlightRow int) string {
+	start, end := m.visibleRange(len(data))
+	maxScroll := m.maxScroll()
+
+	var indicatorParts []string
+	if start > 0 && maxScroll > 0 {
+		indicatorParts = append(indicatorParts, "↑ More above")
+	}
+	if start < maxScroll {
+		indicatorParts = append(indicatorParts, "↓ More below")
 	}
 
-	return headers, strings.Join(rows, "\n")
+	var b strings.Builder
+	if len(indicatorParts) > 0 {
+		b.WriteString(strings.Join(indicatorParts, " | ") + "\n")
+	}
+	if len(data) > 0 {
+		b.WriteString(m.wideHeader(dayName) + "\n")
+		b.WriteString(strings.Join(m.wideRows(data, highlightRow)[start:end], "\n"))
+	}
+	b.WriteString("\n" + m.wideFooter())
+	return b.String()
+}
+
+// rowsPerPage returns how many table rows fit on the screen in the current
+// layout.
+func (m model) rowsPerPage() int {
+	var chrome int
+	switch m.layoutMode() {
+	case layoutWide:
+		chrome = m.wideChromeHeight()
+	case layoutCompact, layoutTiny:
+		chrome = m.compactChromeHeight()
+	default:
+		return 1
+	}
+	return max(1, m.height-chrome)
+}
+
+func (m model) maxScroll() int {
+	_, data := m.getDayData(m.currentDay)
+	return max(0, len(data)-m.rowsPerPage())
+}
+
+func (m model) clampScroll() model {
+	m.scrollPos = min(max(m.scrollPos, 0), m.maxScroll())
+	return m
+}
+
+// visibleRange returns the [start, end) slice of rows to draw.
+func (m model) visibleRange(n int) (int, int) {
+	start := min(max(m.scrollPos, 0), max(0, n-1))
+	end := min(start+m.rowsPerPage(), n)
+	return start, end
 }
 
 func newView(content string) tea.View {
@@ -267,168 +272,54 @@ func newView(content string) tea.View {
 	return v
 }
 
+// newPlainView is newView without the outer border, for small screens.
+func newPlainView(content string) tea.View {
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
 func (m model) View() tea.View {
-	if m.err != nil {
-		return newView(errorStyle.Render(fmt.Sprintf("Error: %v", m.err)))
-	}
-	if m.loading {
-		return newView(loadingStyle.Render("Loading weather data...\nPlease wait"))
+	mode := m.layoutMode()
+	if mode == layoutTooSmall {
+		return newPlainView(m.tooSmallView())
 	}
 
-	var allHeaders []string
-	var allContent string
-
+	var msg string
+	switch {
+	case m.err != nil:
+		msg = fmt.Sprintf("Error: %v", m.err)
+	case m.loading:
+		msg = "Loading weather data...\nPlease wait"
+	}
 	switch strings.ToLower(m.dayFilter) {
 	case "", "yesterday", "today", "tomorrow", "dayafter":
-		dayName, dayData := m.getDayData(m.currentDay)
-		highlightRow := -1
-		if m.currentDay == 1 {
-			highlightRow = findCurrentRowIndex(dayData)
-		}
-		if headers, content := m.extractHeadersAndContent(dayName, dayData, highlightRow); headers != "" {
-			allHeaders = append(allHeaders, headers)
-			allContent = content
-		}
 	default:
-		allContent = errorStyle.Render("Invalid day specified. Please use: yesterday, today, tomorrow, or dayafter")
-	}
-
-	contentLines := strings.Split(allContent, "\n")
-	visibleHeight, maxScroll := calculateScrollParameters(m, len(allHeaders), len(contentLines))
-
-	if m.scrollPos < 0 {
-		m.scrollPos = 0
-	} else if m.scrollPos > maxScroll {
-		m.scrollPos = maxScroll
-	}
-
-	startPos := m.scrollPos
-	if startPos >= len(contentLines) && len(contentLines) > 0 {
-		startPos = len(contentLines) - 1
-	}
-	endIdx := startPos + visibleHeight
-	if endIdx > len(contentLines) {
-		endIdx = len(contentLines)
-	}
-
-	var visibleContent string
-	if len(contentLines) > 0 && contentLines[0] != "" {
-		visibleContent = strings.Join(contentLines[startPos:endIdx], "\n")
-	}
-
-	var indicatorParts []string
-	if m.scrollPos > 0 && maxScroll > 0 {
-		indicatorParts = append(indicatorParts, "↑ More above")
-	}
-	if m.scrollPos < maxScroll {
-		indicatorParts = append(indicatorParts, "↓ More below")
-	}
-
-	var b strings.Builder
-	if len(indicatorParts) > 0 {
-		b.WriteString(strings.Join(indicatorParts, " | ") + "\n\n")
-	}
-	for i, header := range allHeaders {
-		b.WriteString(header + "\n")
-		if i == len(allHeaders)-1 && visibleContent != "" {
-			b.WriteString(visibleContent)
-		}
-		if i < len(allHeaders)-1 {
-			b.WriteString("\n\n")
+		if msg == "" {
+			msg = "Invalid day specified. Please use: yesterday, today, tomorrow, or dayafter"
 		}
 	}
-
-	var footerText string
-	if m.dayFilter == "" {
-		footerText = "←/→: Change day ↑/↓/Mouse wheel: Scroll \n PgUp/PgDn: Scroll faster  Home/End: Jump to top/bottom  q: Quit"
-	} else {
-		footerText = "↑/↓/Mouse wheel: Scroll PgUp/PgDn: Scroll faster \n Home/End: Jump to top/bottom  q: Quit"
-	}
-	tableWidth := ((m.width - 6) / numCols) * numCols
-	b.WriteString("\n" + footerStyle.Width(tableWidth).Render(footerText))
-
-	return newView(b.String())
-}
-
-func safeGetString(data map[string]interface{}, key string) string {
-	if value, exists := data[key]; exists {
-		return fmt.Sprintf("%v", value)
-	}
-	return ""
-}
-
-func parseHourlyData(data interface{}) []HourlyData {
-	var result []HourlyData
-
-	hourlyArray, ok := data.([]interface{})
-	if !ok {
-		return result
-	}
-
-	for _, item := range hourlyArray {
-		hourlyMap, ok := item.(map[string]interface{})
-		if !ok {
-			continue
+	if msg != "" {
+		if mode == layoutWide {
+			if m.loading && m.err == nil {
+				return newView(loadingStyle.Render(msg))
+			}
+			return newView(errorStyle.Render(msg))
 		}
-		result = append(result, HourlyData{
-			Time:          safeGetString(hourlyMap, "time"),
-			Weather:       safeGetString(hourlyMap, "weather"),
-			Temp:          safeGetString(hourlyMap, "temp"),
-			Pressure:      safeGetString(hourlyMap, "pressure"),
-			PressureLevel: safeGetString(hourlyMap, "pressure_level"),
-		})
+		return newPlainView(m.compactMessage(msg, m.err != nil || !m.loading))
 	}
 
-	return result
-}
-
-func fetchWeatherData(areaCode string) (WeatherData, error) {
-	url := fmt.Sprintf("https://zutool.jp/api/getweatherstatus/%s", areaCode)
-
-	resp, err := http.Get(url)
-	if err != nil {
-		return WeatherData{}, fmt.Errorf("error making GET request: %v", err)
-	}
-	defer func() {
-		if cerr := resp.Body.Close(); cerr != nil {
-			fmt.Printf("Error closing response body: %v\n", cerr)
-		}
-	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return WeatherData{}, fmt.Errorf("error reading response body: %v", err)
+	dayName, dayData := m.getDayData(m.currentDay)
+	highlightRow := -1
+	if m.currentDay == 1 {
+		highlightRow = findCurrentRowIndex(dayData)
 	}
 
-	var rawData map[string]interface{}
-	if err := json.Unmarshal(body, &rawData); err != nil {
-		return WeatherData{}, fmt.Errorf("error parsing JSON: %v", err)
+	if mode == layoutWide {
+		return newView(m.wideView(dayName, dayData, highlightRow))
 	}
-
-	weatherData := WeatherData{
-		PlaceName:     safeGetString(rawData, "place_name"),
-		PlaceID:       safeGetString(rawData, "place_id"),
-		PrefecturesID: safeGetString(rawData, "prefectures_id"),
-		DateTime:      safeGetString(rawData, "dateTime"),
-	}
-
-	if yesterday, exists := rawData["yesterday"]; exists {
-		weatherData.Yesterday = parseHourlyData(yesterday)
-	}
-	if today, exists := rawData["today"]; exists {
-		weatherData.Today = parseHourlyData(today)
-	}
-	if tomorrow, exists := rawData["tomorrow"]; exists {
-		weatherData.Tomorrow = parseHourlyData(tomorrow)
-	} else if tomorrow, exists := rawData["tommorow"]; exists {
-		// Handle the misspelled version from the API
-		weatherData.Tomorrow = parseHourlyData(tomorrow)
-	}
-	if dayAfterTom, exists := rawData["dayaftertomorrow"]; exists {
-		weatherData.DayAfterTom = parseHourlyData(dayAfterTom)
-	}
-
-	return weatherData, nil
+	return newPlainView(m.compactView(dayName, dayData, highlightRow, mode == layoutTiny))
 }
 
 func initialModel(areaCode, dayFilter string) model {
@@ -477,13 +368,14 @@ type fetchErrorMsg struct {
 	err error
 }
 
-func (m model) maxScroll() int {
-	_, dayData := m.getDayData(m.currentDay)
-	_, maxPos := calculateScrollParameters(m, 1, len(dayData))
-	return maxPos
+// Update handles a message and keeps the scroll position in range, since
+// resizing, switching days or the mouse wheel can push it past the end.
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m, cmd := m.update(msg)
+	return m.clampScroll(), cmd
 }
 
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -503,20 +395,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
-		case "up", "k":
+		case "up", "k", "w":
 			if m.scrollPos > 0 {
 				m.scrollPos--
 			}
-		case "down", "j":
+		case "down", "j", "s":
 			if m.scrollPos < m.maxScroll() {
 				m.scrollPos++
 			}
-		case "left", "h":
+		case "left", "h", "a":
 			if m.dayFilter == "" && m.currentDay > 0 {
 				m.currentDay--
 				m.scrollPos = 0
 			}
-		case "right", "l":
+		case "right", "l", "d":
 			if m.dayFilter == "" && m.currentDay < 3 {
 				m.currentDay++
 				m.scrollPos = 0
@@ -554,10 +446,15 @@ func main() {
 	dayFlag := fs.String("day", "", "Filter output by day (yesterday, today, tomorrow, dayafter)")
 
 	if len(os.Args) < 2 {
-		fmt.Println("Usage:  goHeadache <area_code> [-day <day>]")
-		fmt.Println("\nOptions:")
-		fmt.Println("  -day: yesterday, today, tomorrow, or dayafter")
-		fmt.Println("\nPlease visit https://geoshape.ex.nii.ac.jp/ka/resource/ to find the appropriate area code.")
+		// Kept within 45 columns and a few lines, so it fits one screen of the
+		// Cardputer Zero's CLI (45x10).
+		fmt.Print(`Usage: goHeadache <place> [-day <day>]
+  place: area code (13101) or name
+         (千代田区, 東京都府中市)
+  -day:  yesterday, today, tomorrow,
+         dayafter (default: all days)
+Codes: geoshape.ex.nii.ac.jp/ka/resource/
+`)
 		return
 	}
 
@@ -577,11 +474,11 @@ func main() {
 	}
 
 	if areaCode == "" {
-		fmt.Println("Error: Area code is required")
+		fmt.Println("Error: Area code or place name is required")
 		return
 	}
 
-	p := tea.NewProgram(initialModel(areaCode, *dayFlag))
+	p := tea.NewProgram(initialModel(areaCode, *dayFlag), programOptions()...)
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Error running program: %v\n", err)
 		os.Exit(1)
