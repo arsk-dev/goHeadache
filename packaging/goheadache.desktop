@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=goHeadache
+Comment=Headache risk from falling air pressure
+Exec=/usr/bin/goHeadache -app
+Icon=share/images/goheadache.png
+Terminal=true
+Sysplause=false
+Categories=Utility;

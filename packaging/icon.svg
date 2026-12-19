@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g transform="translate(128 128) scale(1.27) translate(-135.3 -128)">
+  <!-- head in profile -->
+  <path d="M84 222 V186 C58 168 44 142 44 112 C44 66 80 34 126 34 C172 34 204 64 206 106 L224 142 C226 147 223 151 218 151 H206 V174 C206 186 198 194 186 194 H164 V222 Z" fill="#93c5fd"/>
+  <!-- falling pressure -->
+  <path d="M74 88 L102 88 L120 112 L138 100 L160 140" fill="none" stroke="#1e3a8a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M170 158 L141 146 L167 128 Z" fill="#dc2626" stroke="#dc2626" stroke-width="6" stroke-linejoin="round"/>
+  </g>
+</svg>

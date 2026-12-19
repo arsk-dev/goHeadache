@@ -344,13 +344,13 @@ func (m model) compactFooter(tiny bool) string {
 	var text string
 	switch {
 	case m.dayFilter != "" && tiny:
-		text = "↑↓ scroll  q quit"
+		text = "↑↓ p place q quit"
 	case m.dayFilter != "":
-		text = "↑↓ scroll  PgUp/PgDn  Home/End  q quit"
+		text = "↑↓ scroll  Home/End  p place  q quit"
 	case tiny:
-		text = "←→ day ↑↓ scroll q quit"
+		text = "←→ day ↑↓ p place q quit"
 	default:
-		text = "←→ day  ↑↓ scroll  PgUp/PgDn  q quit"
+		text = "←→ day  ↑↓ scroll  p place  q quit"
 	}
 	return compactFooterStyle.Render(fit(text, m.width, false))
 }

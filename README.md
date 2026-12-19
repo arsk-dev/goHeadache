@@ -30,6 +30,14 @@ goHeadache <area_code | place_name> [-day <day>]
 - `-day`: Filter output by specific day
   - Valid values: `yesterday`, `today`, `tomorrow`, `dayafter`
   - Optional: if omitted, shows all days
+- `-app`: open the last place, or ask for one the first time. This is how the Cardputer Zero's launcher starts it. The place is saved in your user config directory (`~/.config/goHeadache/place` on Linux); runs without `-app` don't change it.
+
+### Keys
+
+- Arrow keys, `hjkl` or `WASD`: scroll and switch days
+- `PgUp`/`PgDn`, `Home`/`End`: scroll faster
+- `p`: type another place (no quotes needed there)
+- `q`: quit
 
 ### Places
 
@@ -47,6 +55,12 @@ The municipality list is downloaded from GSI on first use and cached for 30 days
 ### Small screens
 
 The layout adapts to the terminal size. At 70×20 or larger you get the full bordered table. Narrower or shorter terminals (e.g. Cardputer Zero, 45×10) get a compact table with one-line headers, emoji and color-coded pressure levels; under 40 columns only emoji are shown. The minimum is 20×5.
+
+| 80×24 | 50×15 |
+|:---:|:---:|
+| <img src="docs/wide.png" width="460" alt="Bordered table with all columns"> | <img src="docs/compact.png" width="330" alt="Compact table with emoji and colored levels"> |
+| **30×10** | **Cardputer Zero (45×10)** |
+| <img src="docs/tiny.png" width="200" alt="Narrow table with emoji only"> | <img src="packaging/screenshots/levels.png" width="320" alt="Compact table without emoji on the Cardputer Zero"> |
 
 On the Cardputer Zero's CLI (the terminal built into its launcher) goHeadache uses 16 colors and plain-text labels instead of emoji, since that terminal has no emoji glyphs and draws other colors wrongly; under 40 columns weather is abbreviated (`Cldy`, `Rain`, …) and levels are shown as `N`/`S`/`C`/`W`. It shows Japanese and Chinese, so place names display normally.
 
@@ -77,6 +91,12 @@ What this is based on:
 - **2, 4 and 6 hPa:** no study gives such thresholds. They were chosen so that higher levels stay rare: over a year in Tokyo, the highest level of the day was Normal on 46% of days, Slight on 38%, Caution on 10% and Warning on 5%. They have not been checked against headache records. In the tropics the weather changes the pressure much less, so levels above Slight are very rare there.
 
 The evidence is mixed: a [2025 systematic review](https://pmc.ncbi.nlm.nih.gov/articles/PMC12617017/) found that some studies link pressure falls to more frequent migraines while others find no link, and sensitivity varies from person to person.
+
+## Cardputer Zero package
+
+`packaging/build-deb.sh` builds `dist/goheadache_<version>_arm64.deb` for the CardputerZero AppStore; the listing is in `app-builder.json`. It needs Go and `dpkg-deb` (macOS: `brew install dpkg`).
+
+The package only adds files named after itself and has no services or install scripts, so it doesn't touch other apps or their data.
 
 ## Examples
 

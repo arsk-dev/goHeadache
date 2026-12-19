@@ -15,6 +15,9 @@ type model struct {
 	weatherData WeatherData
 	dayFilter   string
 	areaCode    string
+	appMode     bool   // started from a launcher: remember the place
+	asking      bool   // typing a place
+	input       string // what has been typed
 	loading     bool
 	err         error
 	scrollPos   int
@@ -191,9 +194,9 @@ func (m model) wideRows(data []HourlyData, highlightRow int) []string {
 func (m model) wideFooter() string {
 	var footerText string
 	if m.dayFilter == "" {
-		footerText = "←/→: Change day ↑/↓/Mouse wheel: Scroll \n PgUp/PgDn: Scroll faster  Home/End: Top/bottom  q: Quit"
+		footerText = "←/→: Change day ↑/↓/Mouse wheel: Scroll  p: Place \n PgUp/PgDn: Scroll faster  Home/End: Top/bottom  q: Quit"
 	} else {
-		footerText = "↑/↓/Mouse wheel: Scroll PgUp/PgDn: Scroll faster \n Home/End: Top/bottom  q: Quit"
+		footerText = "↑/↓/Mouse wheel: Scroll PgUp/PgDn: Scroll faster \n Home/End: Top/bottom  p: Place  q: Quit"
 	}
 	return footerStyle.Width(m.wideTableWidth()).Render(footerText)
 }
@@ -286,10 +289,14 @@ func (m model) View() tea.View {
 		return newPlainView(m.tooSmallView())
 	}
 
+	if m.asking {
+		return newPlainView(m.inputView())
+	}
+
 	var msg string
 	switch {
 	case m.err != nil:
-		msg = fmt.Sprintf("Error: %v", m.err)
+		msg = fmt.Sprintf("Error: %v\np: another place  q: quit", m.err)
 	case m.loading:
 		msg = "Loading weather data...\nPlease wait"
 	}
@@ -347,14 +354,20 @@ func initialModel(areaCode, dayFilter string) model {
 
 // Init starts the model with a command to fetch weather data.
 func (m model) Init() tea.Cmd {
-	return fetchWeatherCmd(m.areaCode)
+	if m.asking {
+		return nil
+	}
+	return m.fetch()
 }
 
-func fetchWeatherCmd(areaCode string) tea.Cmd {
+func (m model) fetch() tea.Cmd {
 	return func() tea.Msg {
-		weatherData, err := fetchWeatherData(areaCode)
+		weatherData, err := fetchWeatherData(m.areaCode)
 		if err != nil {
 			return fetchErrorMsg{err}
+		}
+		if m.appMode {
+			savePlace(m.areaCode)
 		}
 		return fetchSuccessMsg{weatherData}
 	}
@@ -391,10 +404,22 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			m.scrollPos++
 		}
 		return m, nil
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		if m.asking {
+			m.input += strings.Join(strings.Fields(msg.Content), " ")
+		}
+		return m, nil
+	case tea.KeyPressMsg:
+		if m.asking {
+			return m.updateInput(msg)
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "p":
+			if !m.loading {
+				return m.askPlace(), nil
+			}
 		case "up", "k", "w":
 			if m.scrollPos > 0 {
 				m.scrollPos--
@@ -417,12 +442,12 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			m.scrollPos = 0
 		case "end":
 			m.scrollPos = m.maxScroll()
-		case "pageup":
+		case "pgup":
 			m.scrollPos -= 10
 			if m.scrollPos < 0 {
 				m.scrollPos = 0
 			}
-		case "pagedown":
+		case "pgdown":
 			m.scrollPos += 10
 		}
 		return m, nil
@@ -444,6 +469,7 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 func main() {
 	fs := flag.NewFlagSet("goHeadache", flag.ExitOnError)
 	dayFlag := fs.String("day", "", "Filter output by day (yesterday, today, tomorrow, dayafter)")
+	appFlag := fs.Bool("app", false, "Open the last place, or ask for one (used by launchers)")
 
 	if len(os.Args) < 2 {
 		// Kept within 45 columns and a few lines, so it fits one screen of the
@@ -471,12 +497,20 @@ Codes: geoshape.ex.nii.ac.jp/ka/resource/
 	}
 
 	areaCode := strings.Join(words, " ")
-	if areaCode == "" {
+	if areaCode == "" && *appFlag {
+		areaCode = loadSavedPlace()
+	} else if areaCode == "" {
 		fmt.Println("Error: Area code or place name is required")
 		return
 	}
 
-	p := tea.NewProgram(initialModel(areaCode, *dayFlag), programOptions()...)
+	m := initialModel(areaCode, *dayFlag)
+	m.appMode = *appFlag
+	if areaCode == "" {
+		m.loading = false
+		m = m.askPlace()
+	}
+	p := tea.NewProgram(m, programOptions()...)
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Error running program: %v\n", err)
 		os.Exit(1)
