@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -25,20 +27,22 @@ const (
 // Matches lines like: GSI.MUNI_ARRAY["13101"] = '13,東京都,13101,千代田区';
 var muniLine = regexp.MustCompile(`MUNI_ARRAY\["(\d+)"\]\s*=\s*'\d+,([^,']+),\d+,([^']+)'`)
 
-var (
-	jst        = time.FixedZone("JST", 9*60*60)
-	httpClient = &http.Client{Timeout: 15 * time.Second}
-)
+var httpClient = &http.Client{Timeout: 15 * time.Second}
+
+// Above this elevation (m) the pressure at the surface is used: reducing it to
+// sea level adds errors that change with the temperature.
+const highElevation = 800
 
 type WeatherData struct {
 	PlaceName                               string
+	Zone                                    *time.Location // local time there
 	Yesterday, Today, Tomorrow, DayAfterTom []HourlyData
 }
 
 type HourlyData struct {
 	Hour           int
 	WeatherCode    *int
-	Temp, Pressure *float64 // °C, hPa (sea level)
+	Temp, Pressure *float64 // °C, hPa (sea level, or surface above highElevation)
 	PressureLevel  string
 }
 
@@ -75,15 +79,82 @@ func getCached(name, u string, valid func([]byte) bool) ([]byte, error) {
 	return body, nil
 }
 
-// resolveLocation accepts a 5-digit municipality code (13101) or a
+// resolveLocation returns the name and coordinates of a place: a Japanese
+// municipality if the query is one, otherwise a place anywhere in the world.
+func resolveLocation(query string) (string, float64, float64, error) {
+	query = strings.TrimSpace(query)
+	isCode := query != "" && strings.Trim(query, "0123456789") == ""
+	if isCode || strings.ContainsFunc(query, isJapaneseScript) {
+		name, lat, lon, err := resolveMunicipality(query)
+		if isCode || !errors.Is(err, errNotMunicipality) {
+			return name, lat, lon, err
+		}
+	}
+	return resolveWorldwide(query)
+}
+
+func isJapaneseScript(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
+}
+
+// resolveWorldwide looks a place up in Open-Meteo's geocoder, which puts the
+// best-known match first and accepts "Cartagena, Spain" to pick another one.
+func resolveWorldwide(query string) (string, float64, float64, error) {
+	// Names are only matched in the requested language. Japanese goes before
+	// Chinese, so that 東京 is the one in Japan.
+	langs := []string{"en"}
+	if strings.ContainsFunc(query, isJapaneseScript) {
+		langs = []string{"ja", "zh"}
+	} else if strings.ContainsFunc(query, func(r rune) bool { return unicode.Is(unicode.Hangul, r) }) {
+		langs = []string{"ko"}
+	}
+	for _, lang := range langs {
+		var resp struct {
+			Results []struct {
+				Name, Admin1        string
+				CountryCode         string `json:"country_code"`
+				Latitude, Longitude float64
+				Population          int
+			}
+		}
+		u := "https://geocoding-api.open-meteo.com/v1/search?count=10&language=" + lang +
+			"&name=" + url.QueryEscape(strings.ReplaceAll(query, "，", ", "))
+		if err := getJSON(u, &resp); err != nil {
+			return "", 0, 0, fmt.Errorf("looking up %q: %w", query, err)
+		}
+		// Other languages lack some big cities (Tokyo as 东京, Busan as 부산)
+		// but have hamlets of the same name, so take only places with a known
+		// population there.
+		i := 0
+		for lang != "en" && i < len(resp.Results) && resp.Results[i].Population == 0 {
+			i++
+		}
+		if i == len(resp.Results) {
+			continue
+		}
+		r := resp.Results[i]
+		name := r.Name
+		if r.Admin1 != "" && r.Admin1 != r.Name {
+			name += ", " + r.Admin1
+		}
+		if r.CountryCode != "" {
+			name += ", " + r.CountryCode
+		}
+		return name, r.Latitude, r.Longitude, nil
+	}
+	return "", 0, 0, fmt.Errorf("no place called %q found; try its English name", query)
+}
+
+var errNotMunicipality = errors.New("not a known area code or municipality name")
+
+// resolveMunicipality accepts a 5-digit municipality code (13101) or a
 // municipality name (千代田区, 東京都府中市) and returns its address and
 // coordinates. A name shared by several places must include the prefecture.
-func resolveLocation(query string) (string, float64, float64, error) {
+func resolveMunicipality(query string) (string, float64, float64, error) {
 	js, err := getCached("muni.js", muniURL, muniLine.Match)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("downloading municipality list: %w", err)
 	}
-	query = strings.TrimSpace(query)
 	var addresses, labels []string
 	for _, m := range muniLine.FindAllStringSubmatch(string(js), -1) {
 		code := fmt.Sprintf("%05s", m[1])
@@ -95,7 +166,7 @@ func resolveLocation(query string) (string, float64, float64, error) {
 	}
 	switch {
 	case len(addresses) == 0:
-		return "", 0, 0, fmt.Errorf("%q is not a known area code or municipality name", query)
+		return "", 0, 0, fmt.Errorf("%q is %w", query, errNotMunicipality)
 	case len(addresses) > 1:
 		return "", 0, 0, fmt.Errorf("%q matches %s; add the prefecture or use the area code", query, strings.Join(labels, ", "))
 	}
@@ -132,57 +203,66 @@ func fetchWeatherData(place string) (WeatherData, error) {
 	// past_days=2: the day before yesterday gives yesterday's first hours a
 	// 24-hour pressure history.
 	var resp struct {
-		Hourly struct {
-			Time        []string
+		Elevation float64
+		UTCOffset int    `json:"utc_offset_seconds"`
+		Zone      string `json:"timezone_abbreviation"`
+		Hourly    struct {
+			Time        []int64    // Unix time, from 00:00 local time
 			Temperature []*float64 `json:"temperature_2m"`
-			Pressure    []*float64 `json:"pressure_msl"`
+			SeaLevel    []*float64 `json:"pressure_msl"`
+			Surface     []*float64 `json:"surface_pressure"`
 			WeatherCode []*int     `json:"weather_code"`
 		}
 	}
 	u := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"+
-		"&hourly=temperature_2m,pressure_msl,weather_code&past_days=2&forecast_days=3&timezone=Asia%%2FTokyo", lat, lon)
+		"&hourly=temperature_2m,pressure_msl,surface_pressure,weather_code"+
+		"&past_days=2&forecast_days=3&timezone=auto&timeformat=unixtime", lat, lon)
 	if err := getJSON(u, &resp); err != nil {
 		return WeatherData{}, fmt.Errorf("fetching forecast: %w", err)
 	}
 	h := resp.Hourly
-	if n := len(h.Time); len(h.Temperature) != n || len(h.Pressure) != n || len(h.WeatherCode) != n {
+	pressure, variable := h.SeaLevel, "pressure_msl"
+	if resp.Elevation >= highElevation {
+		pressure, variable = h.Surface, "surface_pressure"
+	}
+	if n := len(h.Time); len(h.Temperature) != n || len(pressure) != n || len(h.WeatherCode) != n {
 		return WeatherData{}, fmt.Errorf("fetching forecast: hourly arrays have different lengths")
 	}
 
-	usual := usualPressureChange(lat, lon)
-	data := WeatherData{PlaceName: name}
+	usual := usualPressureChange(lat, lon, variable)
+	zone := time.FixedZone(resp.Zone, resp.UTCOffset)
+	data := WeatherData{PlaceName: name, Zone: zone}
 	days := []*[]HourlyData{&data.Yesterday, &data.Today, &data.Tomorrow, &data.DayAfterTom}
-	y, m, d := time.Now().In(jst).AddDate(0, 0, -1).Date()
-	yesterday := time.Date(y, m, d, 0, 0, 0, 0, jst)
-	for i, ts := range h.Time {
-		t, err := time.ParseInLocation("2006-01-02T15:04", ts, jst)
-		if err != nil {
-			return WeatherData{}, fmt.Errorf("fetching forecast: bad time %q", ts)
-		}
+	y, m, d := time.Now().In(zone).AddDate(0, 0, -1).Date()
+	yesterday := time.Date(y, m, d, 0, 0, 0, 0, zone)
+	for i, unix := range h.Time {
+		t := time.Unix(unix, 0).In(zone)
 		if day := int(t.Sub(yesterday).Hours()) / 24; !t.Before(yesterday) && day < len(days) {
-			*days[day] = append(*days[day], HourlyData{t.Hour(), h.WeatherCode[i], h.Temperature[i], h.Pressure[i], pressureLevel(h.Pressure, i, usual)})
+			level := "N/A"
+			if usual != nil {
+				level = pressureLevel(pressure, i, usual[t.UTC().Hour()])
+			}
+			*days[day] = append(*days[day], HourlyData{t.Hour(), h.WeatherCode[i], h.Temperature[i], pressure[i], level})
 		}
 	}
 	return data, nil
 }
 
-// usualPressureChange returns, for each hour of the day, the average 6-hour
-// sea-level pressure change at a place over the past year. Pressure rises and
-// falls twice a day by itself (in Tokyo it drops about 2.5 hPa from 09:00 to
-// 15:00), so only the rest of a change says anything about the weather. It
-// returns nil if the history is unavailable.
-func usualPressureChange(lat, lon float64) *[24]float64 {
+// usualPressureChange returns, for each hour of the day in UTC, the average
+// 6-hour change of a pressure variable at a place over the past year. Pressure
+// rises and falls twice a day by itself (in Tokyo it drops about 2.5 hPa from
+// 09:00 to 15:00), so only the rest of a change says anything about the
+// weather. It returns nil if the history is unavailable.
+func usualPressureChange(lat, lon float64, variable string) *[24]float64 {
 	parse := func(b []byte) *[24]float64 {
 		var resp struct {
-			Hourly struct {
-				Pressure []*float64 `json:"pressure_msl"` // from 00:00 JST
-			}
+			Hourly map[string]json.RawMessage // from 00:00 UTC
 		}
-		if json.Unmarshal(b, &resp) != nil {
+		var p []*float64
+		if json.Unmarshal(b, &resp) != nil || json.Unmarshal(resp.Hourly[variable], &p) != nil {
 			return nil
 		}
 		var sum, n [24]float64
-		p := resp.Hourly.Pressure
 		for i := 6; i < len(p); i++ {
 			if p[i] != nil && p[i-6] != nil {
 				sum[i%24] += *p[i] - *p[i-6]
@@ -199,11 +279,11 @@ func usualPressureChange(lat, lon float64) *[24]float64 {
 	}
 
 	// The archive runs a few days behind.
-	end := time.Now().In(jst).AddDate(0, 0, -7)
+	end := time.Now().UTC().AddDate(0, 0, -7)
 	u := fmt.Sprintf("https://archive-api.open-meteo.com/v1/archive?latitude=%.4f&longitude=%.4f"+
-		"&hourly=pressure_msl&start_date=%s&end_date=%s&timezone=Asia%%2FTokyo",
-		lat, lon, end.AddDate(-1, 0, 1).Format(time.DateOnly), end.Format(time.DateOnly))
-	b, err := getCached(fmt.Sprintf("pressure_%.4f_%.4f.json", lat, lon), u,
+		"&hourly=%s&start_date=%s&end_date=%s",
+		lat, lon, variable, end.AddDate(-1, 0, 1).Format(time.DateOnly), end.Format(time.DateOnly))
+	b, err := getCached(fmt.Sprintf("%s_%.4f_%.4f.json", variable, lat, lon), u,
 		func(b []byte) bool { return parse(b) != nil })
 	if err != nil {
 		return nil
@@ -211,18 +291,18 @@ func usualPressureChange(lat, lon float64) *[24]float64 {
 	return parse(b)
 }
 
-// pressureLevel approximates headache risk at hour i (p starts at 00:00) from
-// how much more the sea-level pressure fell over the past 6 hours than it
-// usually does at that time of day: <2 hPa Normal, <4 Slight, <6 Caution, else
+// pressureLevel approximates headache risk at hour i from how much more the
+// pressure fell over the past 6 hours than usual, the average change at that
+// time of day: <2 hPa Normal, <4 Slight, <6 Caution, else
 // Warning. A fall of 5 hPa or more over 24 hours is at least Slight. Rising
 // pressure is Normal. See the README for the reasoning.
-func pressureLevel(p []*float64, i int, usual *[24]float64) string {
-	if usual == nil || i < 24 || p[i] == nil || p[i-6] == nil || p[i-24] == nil {
+func pressureLevel(p []*float64, i int, usual float64) string {
+	if i < 24 || p[i] == nil || p[i-6] == nil || p[i-24] == nil {
 		return "N/A"
 	}
 	// Pressure has one decimal; rounding keeps float error off the thresholds.
 	round := func(x float64) float64 { return math.Round(x*10) / 10 }
-	excess := round(*p[i-6] - *p[i] + usual[i%24])
+	excess := round(*p[i-6] - *p[i] + usual)
 	level := min(max(int(excess/2), 0), 3)
 	if round(*p[i-24]-*p[i]) >= 5 {
 		level = max(level, 1)

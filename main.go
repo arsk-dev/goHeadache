@@ -155,9 +155,9 @@ func (m model) getDayData(dayIndex int) (string, []HourlyData) {
 }
 
 // findCurrentRowIndex returns the index of the latest entry whose hour <= the
-// current hour in Japan.
-func findCurrentRowIndex(data []HourlyData) int {
-	now := time.Now().In(jst).Hour()
+// current hour at the place.
+func (m model) findCurrentRowIndex(data []HourlyData) int {
+	now := time.Now().In(m.weatherData.Zone).Hour()
 	best := 0
 	for i, entry := range data {
 		if entry.Hour <= now {
@@ -313,7 +313,7 @@ func (m model) View() tea.View {
 	dayName, dayData := m.getDayData(m.currentDay)
 	highlightRow := -1
 	if m.currentDay == 1 {
-		highlightRow = findCurrentRowIndex(dayData)
+		highlightRow = m.findCurrentRowIndex(dayData)
 	}
 
 	if mode == layoutWide {
@@ -430,7 +430,7 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		m.weatherData = msg.weatherData
 		m.loading = false
 		if m.currentDay == 1 {
-			m.scrollPos = findCurrentRowIndex(m.weatherData.Today)
+			m.scrollPos = m.findCurrentRowIndex(m.weatherData.Today)
 		}
 		return m, nil
 	case fetchErrorMsg:
@@ -449,8 +449,11 @@ func main() {
 		// Kept within 45 columns and a few lines, so it fits one screen of the
 		// Cardputer Zero's CLI (45x10).
 		fmt.Print(`Usage: goHeadache <place> [-day <day>]
-  place: area code (13101) or name
-         (千代田区, 東京都府中市)
+  place: Japan: area code (13101) or
+         municipality (千代田区)
+         Elsewhere: city ("New York")
+         Same name? "San Jose, Costa Rica"
+         Put names with spaces in quotes
   -day:  yesterday, today, tomorrow,
          dayafter (default: all days)
 Codes: geoshape.ex.nii.ac.jp/ka/resource/
@@ -458,21 +461,16 @@ Codes: geoshape.ex.nii.ac.jp/ka/resource/
 		return
 	}
 
-	var areaCode string
-	var args []string
-	for _, arg := range os.Args[1:] {
-		if !strings.HasPrefix(arg, "-") && areaCode == "" {
-			areaCode = arg
-		} else {
-			args = append(args, arg)
+	// The place may come before or after the flags and have several words.
+	var words []string
+	for rest := os.Args[1:]; len(rest) > 0; {
+		_ = fs.Parse(rest) // exits on error
+		if rest = fs.Args(); len(rest) > 0 {
+			words, rest = append(words, rest[0]), rest[1:]
 		}
 	}
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Printf("Error parsing flags: %v\n", err)
-		return
-	}
-
+	areaCode := strings.Join(words, " ")
 	if areaCode == "" {
 		fmt.Println("Error: Area code or place name is required")
 		return

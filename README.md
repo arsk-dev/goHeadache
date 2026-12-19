@@ -1,6 +1,6 @@
 # goHeadache
 
-Command Line tool for checking Low Pressure Headache information in Japan
+Command Line tool for checking Low Pressure Headache information in Japan and worldwide
 
 ## Environment
 
@@ -33,10 +33,14 @@ goHeadache <area_code | place_name> [-day <day>]
 
 ### Places
 
-Use either:
+In Japan, use either:
 
 - a 5-digit municipality code (市区町村コード), e.g. `13101`. Find yours at: https://geoshape.ex.nii.ac.jp/ka/resource/
 - a municipality name, e.g. `千代田区` or `札幌市中央区`. If several places share the name (e.g. `府中市`), add the prefecture: `東京都府中市`.
+
+Elsewhere, use the name of a city, e.g. `London` or `"New York"`. The best-known match is used, and the title shows which one it is. To pick another, add the state or country: there are many cities called San Jose, and `"San Jose"` is the one in California, so use `"San Jose, Costa Rica"` for the capital of Costa Rica. Put names with spaces in quotes; it usually works without them too, but not for names with an apostrophe. Many names also work in Chinese, Japanese or Korean (`波哥大`); if one isn't found, use the English name.
+
+Days and hours are in the local time of the place.
 
 The municipality list is downloaded from GSI on first use and cached for 30 days in your user cache directory (`~/Library/Caches/goHeadache/` on macOS).
 
@@ -48,7 +52,7 @@ On the Cardputer Zero's CLI (the terminal built into its launcher) goHeadache us
 
 ### Pressure Level
 
-The pressure level is a rough estimate of headache risk from falling sea-level pressure. **It is not medical advice, and the thresholds are not a medical standard.**
+The pressure level is a rough estimate of headache risk from falling air pressure. **It is not medical advice, and the thresholds are not a medical standard.**
 
 Pressure rises and falls twice a day by itself; in Tokyo it drops about 2.5 hPa from 09:00 to 15:00 on an average day. So goHeadache takes the fall over the past 6 hours and subtracts the usual change for that place and time of day, averaged over the past year:
 
@@ -61,6 +65,8 @@ Pressure rises and falls twice a day by itself; in Tokyo it drops about 2.5 hPa 
 
 A fall of 5 hPa or more over 24 hours is at least Slight, so that slow falls are not missed. Rising pressure never raises the level.
 
+For places at 800 m or higher, the pressure shown and used is the actual pressure at the surface (about 755 hPa in Bogotá), because converting it to sea level adds errors that change with the temperature.
+
 The year of pressure history is downloaded the first time you look up a place and cached for 30 days next to the municipality list. If it can't be downloaded, the level is shown as `N/A`.
 
 What this is based on:
@@ -68,7 +74,7 @@ What this is based on:
 - **6 hours:** in headache diaries from 4,375 app users in Japan, a pressure decrease 6 hours before was associated with more headaches ([Katsuki et al. 2023](https://pubmed.ncbi.nlm.nih.gov/36853848/)).
 - **5 hPa in a day:** among 28 migraine patients, attacks were more frequent when the next day's pressure was more than 5 hPa lower ([Kimoto et al. 2011](https://pubmed.ncbi.nlm.nih.gov/21921370/)). That study compared daily averages; goHeadache compares hours 24 hours apart.
 - **Subtracting the usual change:** [頭痛ーる](https://zutool.jp/about) also bases its alerts on yearly averages for each part of the day. Its exact formula is not public, so levels will differ.
-- **2, 4 and 6 hPa:** no study gives such thresholds. They were chosen so that higher levels stay rare: over a year in Tokyo, the highest level of the day was Normal on 46% of days, Slight on 38%, Caution on 10% and Warning on 5%. They have not been checked against headache records.
+- **2, 4 and 6 hPa:** no study gives such thresholds. They were chosen so that higher levels stay rare: over a year in Tokyo, the highest level of the day was Normal on 46% of days, Slight on 38%, Caution on 10% and Warning on 5%. They have not been checked against headache records. In the tropics the weather changes the pressure much less, so levels above Slight are very rare there.
 
 The evidence is mixed: a [2025 systematic review](https://pmc.ncbi.nlm.nih.gov/articles/PMC12617017/) found that some studies link pressure falls to more frequent migraines while others find no link, and sensitivity varies from person to person.
 
@@ -85,6 +91,10 @@ $ goHeadache 13101 -day tomorrow
 
 # Same place by name
 $ goHeadache 千代田区
+
+# Outside Japan
+$ goHeadache "New York"
+$ goHeadache "San Jose, Costa Rica"
 ```
 
 Sample output:
@@ -103,6 +113,7 @@ Weather data provided by:
 - [Open-Meteo](https://open-meteo.com/) (CC BY 4.0)
 
 Place lookup:
+- Outside Japan: [Open-Meteo Geocoding API](https://open-meteo.com/en/docs/geocoding-api), based on [GeoNames](https://www.geonames.org/) (CC BY 4.0)
 - Municipality list: GSI [muni.js](https://maps.gsi.go.jp/js/muni.js)
 - Coordinates: [GSI address search](https://msearch.gsi.go.jp/address-search/AddressSearch)
 
