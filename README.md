@@ -96,6 +96,8 @@ The evidence is mixed: a [2025 systematic review](https://pmc.ncbi.nlm.nih.gov/a
 
 `packaging/build-deb.sh` builds `dist/goheadache_<version>_arm64.deb` for the CardputerZero AppStore; the listing is in `app-builder.json`. It needs Go and `dpkg-deb` (macOS: `brew install dpkg`).
 
+`packaging/release.sh patch`, `minor` or `major` releases an update: it bumps the version, commits, builds the package and runs the store's checks, then asks before it publishes anything. If you stop there to try the package on a device, `packaging/release.sh publish` picks it up again.
+
 The package only adds files named after itself and has no services or install scripts, so it doesn't touch other apps or their data.
 
 ## Examples
