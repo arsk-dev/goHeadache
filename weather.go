@@ -34,10 +34,15 @@ var httpClient = &http.Client{Timeout: 15 * time.Second}
 const highElevation = 800
 
 type WeatherData struct {
-	PlaceName                               string
-	Zone                                    *time.Location // local time there
-	Yesterday, Today, Tomorrow, DayAfterTom []HourlyData
+	PlaceName string
+	Zone      *time.Location // local time there
+	FirstDate time.Time      // the date of Days[0], at 00:00 UTC
+	Days      [][]HourlyData // from yesterday to the last day with data
 }
+
+// forecastDays is the most days Open-Meteo forecasts, today included. The last
+// one usually has data for its first hours only.
+const forecastDays = 16
 
 type HourlyData struct {
 	Hour           int
@@ -206,6 +211,7 @@ func fetchWeatherData(place string) (WeatherData, error) {
 		Elevation float64
 		UTCOffset int    `json:"utc_offset_seconds"`
 		Zone      string `json:"timezone_abbreviation"`
+		ZoneName  string `json:"timezone"` // such as Europe/London
 		Hourly    struct {
 			Time        []int64    // Unix time, from 00:00 local time
 			Temperature []*float64 `json:"temperature_2m"`
@@ -216,7 +222,7 @@ func fetchWeatherData(place string) (WeatherData, error) {
 	}
 	u := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"+
 		"&hourly=temperature_2m,pressure_msl,surface_pressure,weather_code"+
-		"&past_days=2&forecast_days=3&timezone=auto&timeformat=unixtime", lat, lon)
+		"&past_days=2&forecast_days=%d&timezone=auto&timeformat=unixtime", lat, lon, forecastDays)
 	if err := getJSON(u, &resp); err != nil {
 		return WeatherData{}, fmt.Errorf("fetching forecast: %w", err)
 	}
@@ -230,20 +236,38 @@ func fetchWeatherData(place string) (WeatherData, error) {
 	}
 
 	usual := usualPressureChange(lat, lon, variable)
-	zone := time.FixedZone(resp.Zone, resp.UTCOffset)
-	data := WeatherData{PlaceName: name, Zone: zone}
-	days := []*[]HourlyData{&data.Yesterday, &data.Today, &data.Tomorrow, &data.DayAfterTom}
-	y, m, d := time.Now().In(zone).AddDate(0, 0, -1).Date()
-	yesterday := time.Date(y, m, d, 0, 0, 0, 0, zone)
-	for i, unix := range h.Time {
+	// The named zone gets daylight saving changes during the forecast right;
+	// the current offset is for systems without a time zone database.
+	zone, err := time.LoadLocation(resp.ZoneName)
+	if err != nil || resp.ZoneName == "" {
+		zone = time.FixedZone(resp.Zone, resp.UTCOffset)
+	}
+	// Dates are compared at 00:00 UTC, where every day has 24 hours.
+	date := func(t time.Time) time.Time {
+		y, m, d := t.In(zone).Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+	data := WeatherData{PlaceName: name, Zone: zone, FirstDate: date(time.Now()).AddDate(0, 0, -1)}
+
+	// Leave out the hours after the end of the forecast.
+	end := len(h.Time)
+	for end > 0 && h.Temperature[end-1] == nil && pressure[end-1] == nil && h.WeatherCode[end-1] == nil {
+		end--
+	}
+	for i, unix := range h.Time[:end] {
 		t := time.Unix(unix, 0).In(zone)
-		if day := int(t.Sub(yesterday).Hours()) / 24; !t.Before(yesterday) && day < len(days) {
-			level := "N/A"
-			if usual != nil {
-				level = pressureLevel(pressure, i, usual[t.UTC().Hour()])
-			}
-			*days[day] = append(*days[day], HourlyData{t.Hour(), h.WeatherCode[i], h.Temperature[i], pressure[i], level})
+		day := int(date(t).Sub(data.FirstDate).Hours()) / 24
+		if day < 0 {
+			continue
 		}
+		for len(data.Days) <= day {
+			data.Days = append(data.Days, nil)
+		}
+		level := "N/A"
+		if usual != nil {
+			level = pressureLevel(pressure, i, usual[t.UTC().Hour()])
+		}
+		data.Days[day] = append(data.Days[day], HourlyData{t.Hour(), h.WeatherCode[i], h.Temperature[i], pressure[i], level})
 	}
 	return data, nil
 }

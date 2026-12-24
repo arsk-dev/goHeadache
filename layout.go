@@ -188,15 +188,18 @@ func colorLevel(level, text string, highlighted bool) string {
 	return text
 }
 
-func shortDayName(dayIndex int, tiny bool) string {
+func (m model) shortDayName(dayIndex int, tiny bool) string {
 	names := []string{"Yesterday", "Today", "Tomorrow", "Day After"}
 	if tiny {
-		names = []string{"Yest", "Today", "Tmrw", "+2d"}
+		names = []string{"Yest", "Today", "Tmrw"}
 	}
-	if dayIndex < 0 || dayIndex >= len(names) {
-		return names[1]
+	if dayIndex >= 0 && dayIndex < len(names) {
+		return names[dayIndex]
 	}
-	return names[dayIndex]
+	if tiny {
+		return fmt.Sprintf("+%dd", dayIndex-1)
+	}
+	return m.date(dayIndex).Format("Mon Jan 2")
 }
 
 // fit truncates s to w cells (with ellipsis) and pads it with spaces to exactly w.
@@ -239,13 +242,13 @@ func (m model) compactTitle(dayIndex, start, end, n int, tiny bool) string {
 		}
 		right = fmt.Sprintf("%s%d-%d/%d", arrows, start+1, end, n)
 	}
-	day := shortDayName(dayIndex, tiny)
+	day := m.shortDayName(dayIndex, tiny)
 	if m.dayFilter == "" {
 		// Hint that ←/→ switch days, without spending a line on it.
 		if dayIndex > 0 {
 			day = "<" + day
 		}
-		if dayIndex < 3 {
+		if dayIndex < m.lastDay() {
 			day += ">"
 		}
 	}

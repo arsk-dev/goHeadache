@@ -21,7 +21,7 @@ type model struct {
 	loading     bool
 	err         error
 	scrollPos   int
-	currentDay  int // 0=Yesterday, 1=Today, 2=Tomorrow, 3=DayAfterTomorrow
+	currentDay  int // index in weatherData.Days: 0=Yesterday, 1=Today, 2=Tomorrow, ...
 	width       int
 	height      int
 }
@@ -148,18 +148,25 @@ func createTableHeaders(w [numCols]int) string {
 
 // getDayData returns the day name and data for a given day index.
 func (m model) getDayData(dayIndex int) (string, []HourlyData) {
-	switch dayIndex {
-	case 0:
-		return "Yesterday", m.weatherData.Yesterday
-	case 1:
-		return "Today", m.weatherData.Today
-	case 2:
-		return "Tomorrow", m.weatherData.Tomorrow
-	case 3:
-		return "Day After Tomorrow", m.weatherData.DayAfterTom
-	default:
-		return "Today", m.weatherData.Today
+	var data []HourlyData
+	if dayIndex >= 0 && dayIndex < len(m.weatherData.Days) {
+		data = m.weatherData.Days[dayIndex]
 	}
+	names := []string{"Yesterday", "Today", "Tomorrow", "Day After Tomorrow"}
+	if dayIndex >= 0 && dayIndex < len(names) {
+		return names[dayIndex], data
+	}
+	return m.date(dayIndex).Format("Monday, January 2"), data
+}
+
+// date returns the date of a given day index.
+func (m model) date(dayIndex int) time.Time {
+	return m.weatherData.FirstDate.AddDate(0, 0, dayIndex)
+}
+
+// lastDay is the index of the last day with data.
+func (m model) lastDay() int {
+	return len(m.weatherData.Days) - 1
 }
 
 // findCurrentRowIndex returns the index of the latest entry whose hour <= the
@@ -449,7 +456,7 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 				m.scrollPos = 0
 			}
 		case "right", "l", "d":
-			if m.dayFilter == "" && m.currentDay < 3 {
+			if m.dayFilter == "" && m.currentDay < m.lastDay() {
 				m.currentDay++
 				m.scrollPos = 0
 			}
@@ -469,8 +476,11 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 	case fetchSuccessMsg:
 		m.weatherData = msg.weatherData
 		m.loading = false
+		// Another place can have a day less.
+		m.currentDay = min(m.currentDay, max(1, m.lastDay()))
 		if m.currentDay == 1 {
-			m.scrollPos = m.findCurrentRowIndex(m.weatherData.Today)
+			_, today := m.getDayData(1)
+			m.scrollPos = m.findCurrentRowIndex(today)
 		}
 		return m, nil
 	case fetchErrorMsg:

@@ -48,7 +48,7 @@ In Japan, use either:
 
 Elsewhere, use the name of a city, e.g. `London` or `"New York"`. The best-known match is used, and the title shows which one it is. To pick another, add the state or country: there are many cities called San Jose, and `"San Jose"` is the one in California, so use `"San Jose, Costa Rica"` for the capital of Costa Rica. Put names with spaces in quotes; it usually works without them too, but not for names with an apostrophe. Many names also work in Chinese, Japanese or Korean (`波哥大`); if one isn't found, use the English name.
 
-Days and hours are in the local time of the place.
+The forecast runs from yesterday to 15 days after today, the most Open-Meteo offers; the last day usually has only its first hours. Days and hours are in the local time of the place.
 
 The municipality list is downloaded from GSI on first use and cached for 30 days in your user cache directory (`~/Library/Caches/goHeadache/` on macOS).
 
