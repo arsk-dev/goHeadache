@@ -107,6 +107,11 @@ func (m model) wideTableWidth() int {
 	return max(0, m.width-appStyle.GetHorizontalFrameSize())
 }
 
+// wideContentHeight is the number of lines inside appStyle's border.
+func (m model) wideContentHeight() int {
+	return max(0, m.height-appStyle.GetVerticalFrameSize())
+}
+
 // wideColWidths splits the table width over the columns; the cells left over
 // by the division go to the last columns, so no strip is left unpainted.
 func (m model) wideColWidths() [numCols]int {
@@ -186,7 +191,8 @@ func (m model) wideRows(data []HourlyData, highlightRow int) []string {
 		if i == highlightRow {
 			s = currentCellStyle
 		}
-		rows[i] = renderCells(s, w, hour, weather, temp, pressure, entry.PressureLevel)
+		level := colorLevel(entry.PressureLevel, entry.PressureLevel, i == highlightRow)
+		rows[i] = renderCells(s, w, hour, weather, temp, pressure, level)
 	}
 	return rows
 }
@@ -232,7 +238,10 @@ func (m model) wideView(dayName string, data []HourlyData, highlightRow int) str
 		b.WriteString(m.wideHeader(dayName) + "\n")
 		b.WriteString(strings.Join(m.wideRows(data, highlightRow)[start:end], "\n"))
 	}
-	b.WriteString("\n" + m.wideFooter())
+	// Pin the key help to the bottom when the table is shorter than the screen.
+	footer := m.wideFooter()
+	gap := m.wideContentHeight() - lipgloss.Height(b.String()) - lipgloss.Height(footer)
+	b.WriteString(strings.Repeat("\n", max(0, gap)+1) + footer)
 	return b.String()
 }
 
@@ -268,14 +277,15 @@ func (m model) visibleRange(n int) (int, int) {
 	return start, end
 }
 
-func newView(content string) tea.View {
-	v := tea.NewView(appStyle.Render(content))
+// newWideView draws content inside a border that fills the whole screen.
+func (m model) newWideView(content string) tea.View {
+	v := tea.NewView(appStyle.Width(m.width).Height(m.height).Render(content))
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
 	return v
 }
 
-// newPlainView is newView without the outer border, for small screens.
+// newPlainView is newWideView without the outer border, for small screens.
 func newPlainView(content string) tea.View {
 	v := tea.NewView(content)
 	v.AltScreen = true
@@ -310,9 +320,14 @@ func (m model) View() tea.View {
 	if msg != "" {
 		if mode == layoutWide {
 			if m.loading && m.err == nil {
-				return newView(loadingStyle.Render(msg))
+				// Fill the screen like the table does, with the text centered.
+				return m.newWideView(loadingStyle.
+					Width(m.wideTableWidth()).
+					Height(m.wideContentHeight()).
+					AlignVertical(lipgloss.Center).
+					Render(msg))
 			}
-			return newView(errorStyle.Render(msg))
+			return m.newWideView(errorStyle.Width(m.wideTableWidth()).Render(msg))
 		}
 		return newPlainView(m.compactMessage(msg, m.err != nil || !m.loading))
 	}
@@ -324,7 +339,7 @@ func (m model) View() tea.View {
 	}
 
 	if mode == layoutWide {
-		return newView(m.wideView(dayName, dayData, highlightRow))
+		return m.newWideView(m.wideView(dayName, dayData, highlightRow))
 	}
 	return newPlainView(m.compactView(dayName, dayData, highlightRow, mode == layoutTiny))
 }
